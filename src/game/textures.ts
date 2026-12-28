@@ -44,7 +44,7 @@ const lattice = (() => {
 const smooth = (t: number) => t * t * (3 - 2 * t);
 
 /** Value noise in 0..1 that repeats every `period` units on both axes. */
-function noise(x: number, y: number, period: number): number {
+export function noise(x: number, y: number, period: number): number {
   const x0 = Math.floor(x);
   const y0 = Math.floor(y);
   const fx = smooth(x - x0);
@@ -59,7 +59,7 @@ function noise(x: number, y: number, period: number): number {
 }
 
 /** Fractal noise: `octaves` layers, each twice the frequency and half the weight. Tileable. */
-function fbm(x: number, y: number, period: number, octaves = 4): number {
+export function fbm(x: number, y: number, period: number, octaves = 4): number {
   let sum = 0;
   let weight = 0.5;
   let norm = 0;

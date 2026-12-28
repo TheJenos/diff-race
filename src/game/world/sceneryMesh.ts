@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { CONTAINER_COLORS, propGeometry } from './props';
 import type { Quality } from '../settings';
 import type { SceneryItem, TrackData } from '../track/types';
+import { fx, MAX_LAMPS, shade } from './fx/shade';
 
 /*
  * The track's scenery, instanced: one InstancedMesh per prop kind per group of track chunks (so
@@ -28,7 +29,8 @@ const hash01 = (s: SceneryItem) => {
   return ((h >>> 0) % 10_000) / 10_000;
 };
 
-export function buildScenery(t: TrackData, quality: Quality, shadows: boolean): SceneryMesh {
+/** @param shaded a race's scenery, with its effects (fx/shade.ts; beginFx first); the menus' stays plain */
+export function buildScenery(t: TrackData, quality: Quality, shadows: boolean, shaded = false): SceneryMesh {
   const group = new THREE.Group();
   group.name = 'scenery';
   const body = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.82, metalness: 0.15 });
@@ -36,6 +38,15 @@ export function buildScenery(t: TrackData, quality: Quality, shadows: boolean): 
   // Emissive takes the vertex colour: three multiplies emissive by the diffuse map only, so tint it per vertex instead.
   glow.onBeforeCompile = (shader) => {
     shader.fragmentShader = shader.fragmentShader.replace('vec3 totalEmissiveRadiance = emissive;', 'vec3 totalEmissiveRadiance = emissive * vColor.rgb;');
+  };
+  if (shaded) shade(body, 'prop');
+  // The realistic models' materials are the menus' too: a race shades its own copies.
+  const own = new Map<THREE.MeshStandardMaterial, THREE.MeshStandardMaterial>();
+  const modelMaterial = (m: THREE.MeshStandardMaterial) => {
+    if (!shaded) return m;
+    let copy = own.get(m);
+    if (!copy) own.set(m, copy = shade(m.clone(), 'model'));
+    return copy;
   };
   const buckets = new Map<string, SceneryItem[]>();
   const floodlights: THREE.Vector3[] = [];
@@ -60,7 +71,7 @@ export function buildScenery(t: TrackData, quality: Quality, shadows: boolean): 
   for (const [key, items] of buckets) {
     const kind = key.split('|')[0] as string;
     const geo = propGeometry(kind);
-    const parts: [THREE.BufferGeometry, THREE.Material][] = [[geo.body, geo.material ?? body]];
+    const parts: [THREE.BufferGeometry, THREE.Material][] = [[geo.body, geo.material ? modelMaterial(geo.material) : body]];
     if (geo.glow) parts.push([geo.glow, glow]);
     for (const [g, mat] of parts) {
       const inst = new THREE.InstancedMesh(g, mat, items.length);
@@ -86,6 +97,7 @@ export function buildScenery(t: TrackData, quality: Quality, shadows: boolean): 
     dispose() {
       for (const inst of meshes) inst.dispose();
       body.dispose();
+      for (const m of own.values()) m.dispose();
       glow.dispose();
     },
   };
@@ -112,7 +124,9 @@ export class NightLights {
     const near = [...this.heads].sort((a, b) => a.distanceToSquared(focus) - b.distanceToSquared(focus));
     this.lights.forEach((l, i) => {
       const h = near[i];
-      if (h) l.position.set(h.x, h.y - 1, h.z);
+      if (!h) return;
+      l.position.set(h.x, h.y - 1, h.z);
+      if (i < MAX_LAMPS) fx.fxLamps.value[i]!.copy(l.position);
     });
   }
 

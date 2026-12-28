@@ -30,6 +30,7 @@ import type { Racer } from './racer';
 import { Replay } from './replay';
 import { AutoAim } from './autoAim';
 import { useReflections } from './car/carMesh';
+import { RaceFx } from './world/fx/raceFx';
 
 /*
  * One race on one track: owns the renderer, the scene, the physics world and the frame loop, and
@@ -77,6 +78,7 @@ export class Game {
   private oneShotsTaken = false;
   /** The pause menu toggles when the gamepad's Start is pressed */
   onPauseRequest: (() => void) | null = null;
+  private readonly fx: RaceFx;
   private readonly env: Environment;
   private readonly trackMesh: TrackMesh;
   private readonly pickups: PadPickups;
@@ -110,16 +112,18 @@ export class Game {
     const quality = settings.get().quality;
     this.renderer = createRenderer(quality);
     container.appendChild(this.renderer.domElement);
-    this.env = new Environment(this.scene, THEMES[this.track.theme], quality);
+    this.fx = new RaceFx(this.track, quality, this.camera);
+    this.env = new Environment(this.scene, THEMES[this.track.theme], quality, this.fx.on);
     useReflections(THEMES[this.track.theme]);
-    this.trackMesh = buildTrackMesh(this.track, quality !== 'low');
+    this.trackMesh = buildTrackMesh(this.track, quality !== 'low', this.fx.on);
     this.scene.add(this.trackMesh.group);
     this.pickups = new PadPickups(this.track);
     this.scene.add(this.pickups.group);
-    this.scenery = buildScenery(this.track, quality, quality === 'high');
+    this.scenery = buildScenery(this.track, quality, quality === 'high', this.fx.on);
     this.scene.add(this.scenery.group);
     this.effects = new Effects(quality);
     this.scene.add(this.effects.group);
+    this.fx.addTo(this.scene, [...this.trackMesh.flat, this.effects.marks, this.effects.points], this.env.sun);
     const night = THEMES[this.track.theme].night;
     this.nightLights = night ? new NightLights(this.scene, this.scenery.floodlights, quality === 'low' ? 2 : 5) : null;
     this.inputs = new InputRouter(this.abort.signal, () => this.hud.get().phase === 'ready' && !this.paused);
@@ -133,6 +137,7 @@ export class Game {
       const s = settings.get();
       applyQuality(this.renderer, s.quality);
       this.env.setQuality(s.quality);
+      this.fx.setQuality(s.quality);
       this.inputs.touch.autoAccelerate = s.autoAccelerate;
     });
     this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
@@ -226,6 +231,7 @@ export class Game {
     }
     const session = this.session;
     const physics = this.physics;
+    let watched: Racer | null = null;
     if (session && physics) {
       this.input = this.inputs.read();
       this.oneShotsTaken = false;
@@ -251,7 +257,7 @@ export class Game {
         } else {
           this.drawLock(null);
           this.drawAim(null);
-          this.renderer.render(this.scene, this.camera);
+          this.fx.render(this.renderer, this.scene, session.racers.list, player.loc.s);
           this.countFps(frameTime);
           return;
         }
@@ -259,6 +265,7 @@ export class Game {
       this.replay.record(now, session.racers.list);
       // Wrecked: the camera watches whoever did it; knocked out of an Elimination race, the leader.
       const watch = player.wrecked ? (session.wreckCam && !session.wreckCam.wrecked ? session.wreckCam : session.spectating() ?? player) : player;
+      watched = watch;
       this.chase.update(this.chaseTarget(watch), dt);
       this.camera.position.set(this.chase.pos.x, this.chase.pos.y, this.chase.pos.z);
       this.camera.lookAt(this.chase.look.x, this.chase.look.y, this.chase.look.z);
@@ -290,7 +297,7 @@ export class Game {
       this.camera.lookAt(p.x, p.y, p.z);
       this.env.follow(new THREE.Vector3(p.x, p.y, p.z), this.camera);
     }
-    this.renderer.render(this.scene, this.camera);
+    this.fx.render(this.renderer, this.scene, session?.racers.list ?? [], watched?.loc.s ?? 0);
     this.countFps(frameTime);
   }
 
@@ -480,6 +487,7 @@ export class Game {
     this.scenery.dispose();
     this.effects.dispose();
     this.nightLights?.dispose();
+    this.fx.dispose();
     this.env.dispose();
     this.hud.dispose();
     this.renderer.dispose();

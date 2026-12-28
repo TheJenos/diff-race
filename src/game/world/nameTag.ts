@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { canvas2d } from '../canvas';
+import { UNMIRRORED } from './fx/shade';
 
 /*
  * A floating label over a car: its name and an armour bar. A canvas texture on a sprite, redrawn
@@ -24,6 +25,7 @@ export class NameTag {
     this.sprite.scale.set(3.2, 0.8, 1);
     this.sprite.position.set(0, 2.6, 0);
     this.sprite.renderOrder = 5;
+    this.sprite.layers.set(UNMIRRORED);
     this.draw(1);
   }
 

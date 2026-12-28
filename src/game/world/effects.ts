@@ -22,13 +22,15 @@ interface WheelTrail {
 
 export class Effects {
   readonly group = new THREE.Group();
-  private readonly marks: THREE.Mesh;
+  /** Skid marks */
+  readonly marks: THREE.Mesh;
   private readonly markPos: Float32Array;
   private readonly markAlpha: Float32Array;
   private markHead = 0;
   private readonly trails = new Map<CarBody, WheelTrail[]>();
 
-  private readonly points: THREE.Points;
+  /** Smoke, dust and sparks: sized in the screen's pixels, so no good in the half-size mirror */
+  readonly points: THREE.Points;
   private readonly pPos: Float32Array;
   private readonly pVel: Float32Array;
   private readonly pLife: Float32Array;

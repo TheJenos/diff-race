@@ -193,6 +193,23 @@ The road, verge, ground, concrete barriers and metal (ramps, armour plates) use 
 1. Download each texture's 1k JPGs from Poly Haven (colour, OpenGL normal and ARM: `<id>_diff_1k.jpg`, `<id>_nor_gl_1k.jpg`, `<id>_arm_1k.jpg`) into `assets-src/polyhaven/`.
 2. Run `npm run build:textures` (macOS: it uses `sips`). It resizes and recompresses the maps, evens out each colour map's brightness so dark asphalt keeps its detail, and writes `public/textures/manifest.json` with each surface's size in metres and average colour.
 
+## Water, light and mist
+
+On Medium and High, a race's materials are patched with extra shader code (`src/game/world/fx/`). There's no post-processing chain, so MSAA still works. Low quality and the menus' scenes use three's plain materials.
+- **Procedural noise:** two small tiling textures made at start-up (`noise.ts`) drive the puddles, pools, ripples, caustics, clouds, mist and weathering.
+- **Normal, roughness and occlusion maps:** the photo textures have their own. Props without textures get a procedural set, laid on from three sides. Shade also gathers under cars, at the foot of the barriers and at the foot of props.
+- **Soft sun shadows:** sharp where they touch what casts them, softer further away. The shadow box sits ahead of the car and moves in whole texels, so edges don't crawl.
+- **Wet road:** puddles on level road; banked corners stay dry. They're only for looks: grip doesn't change.
+- **Pools:** standing water on the ground, with depth, ripples, caustics on the bed and light thrown onto props nearby.
+- **Reflections:** on High, the scene is drawn once more at half size, mirrored in the road's plane (`mirror.ts`). On Medium, water reflects just the sky.
+- **Subsurface scattering:** sunlight comes through the flags along the barriers (`flags.ts`) and glows inside the pools.
+- **Rim light:** a Fresnel edge on cars and props, in the theme's colour.
+- **Mist:** marched through drifting noise, thickest near the ground. It glows toward the sun, and round the floodlights at night.
+
+Each theme sets its own amounts in `src/game/track/themes.ts`: `puddles`, `pools`, `water`, `mist` and `rim`.
+
+Cost per frame on an M4 at 2160 × 1350: High went from 4.9 to 7.7 ms, Medium from 2.9 to 3.6 ms. The mirror adds about a hundred draw calls once the field spreads out, and more on the grid.
+
 ## Checks
 
 ```bash
@@ -245,6 +262,6 @@ npm run test:e2e      # Playwright, against the emulator (needs Java)
   - Each car's fixed parts are merged into one mesh per material.
   - Past 40–80 m (by quality), a car drops its small parts and its four moving wheels for one fixed wheel mesh.
   - Track chunks cover 128 samples; all kerbs are one mesh.
-  - Once the field spreads out, a race is about 125 draw calls on low quality and 165 on high. The grid costs more, because every car is close.
+  - Once the field spreads out, a race is about 125 draw calls on low quality and 165 on high, plus the mirror's on high. The grid costs more, because every car is close.
 - **The music** (`src/game/music.ts`) is synthesised on the spot: a 132 BPM industrial loop that builds from the grid to the final lap.
 - **Pure code stays pure.** The track, race rules, car maths, bot brains and codecs import no three.js, React or Firebase, so they run in Node. `npm run check:arch` enforces this.

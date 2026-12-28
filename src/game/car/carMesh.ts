@@ -8,6 +8,7 @@ import type { Zone } from './damage';
 import { dentSize, dentVertices, landing, renormal, type Bounds, type Dent } from './deform';
 import { carModelFor, realCarMaterials, type CarModel } from '../models';
 import { skyReflection } from '../world/sky';
+import { shade } from '../world/fx/shade';
 import type { ThemePalette } from '../track/themes';
 
 /*
@@ -136,17 +137,20 @@ function realPaint(color: number, model: THREE.MeshStandardMaterial): THREE.Mesh
       color, metalness: 0.45, roughness: 0.32, clearcoat: 1, clearcoatRoughness: 0.06,
       normalMap: model.normalMap, normalScale: model.normalScale, aoMap: model.aoMap, envMap: sky, envMapIntensity: 0.9,
     });
-    realPaints.set(color, m);
+    realPaints.set(color, shade(m, 'car'));
   }
   return m;
 }
 
 /**
  * The realistic car reflects this theme's sky from now on (its paint, glass and chrome; its rough
- * parts take a little of it, as light from all round)
+ * parts take a little of it, as light from all round). Every car material is shaded for the race
+ * about to start, too (after beginFx): they outlive it, and the next may be on another quality.
  */
 export function useReflections(palette: ThemePalette): void {
   sky = skyReflection(palette);
+  for (const m of [...paints.values(), ...realPaints.values()]) shade(m, 'car');
+  for (const m of [...realCarMaterials(), ...Object.values(mats())]) shade(m, 'metal');
   for (const m of realPaints.values()) {
     m.envMap = sky;
     m.needsUpdate = true;
@@ -176,7 +180,7 @@ function paint(color: number): THREE.MeshStandardMaterial {
   let m = paints.get(color);
   if (!m) {
     m = new THREE.MeshStandardMaterial({ color, roughness: 0.45, metalness: 0.35 });
-    paints.set(color, m);
+    paints.set(color, shade(m, 'car'));
   }
   return m;
 }

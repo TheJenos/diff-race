@@ -7,6 +7,7 @@ import type { TrackData } from '../track/types';
 import { BARRIER_HEIGHT, BARRIER_THICK, groundY } from './trackPhysics';
 import { TRACK_CHUNK } from '../track/constants';
 import { frameAt, newFrame } from '../track/sample';
+import { shade, type Role } from './fx/shade';
 
 /*
  * The drawn track, from its TrackData: road, verge, kerbs, barriers with hazard bands, the start
@@ -14,8 +15,15 @@ import { frameAt, newFrame } from '../track/sample';
  * per material per chunk, so frustum culling skips the parts behind the camera. The road and
  * verge use exactly the vertices of the physics trimesh (trackPhysics.ts), so wheels sit on what
  * you see. Road, verge, ground, concrete and metal are photo-scanned where those are loaded
- * (surfaces.ts), procedural otherwise; the paint over them takes on their relief.
+ * (surfaces.ts), procedural otherwise; the paint over them takes on their relief. In a race the
+ * road gets puddles and the ground pools (fx/shade.ts).
  */
+
+/** What each material is on, for its effects; the ramps' plate is just metal */
+const ROLES = {
+  road: 'road', verge: 'verge', barrier: 'barrier', stripe: 'barrier', kerb: 'road', checker: 'road', ground: 'ground', skirt: 'skirt', ramp: 'metal', paint: 'road',
+} as const satisfies Record<string, Role>;
+const FLAT = new Set<string>(['road', 'verge', 'kerb', 'checker', 'paint', 'ground', 'skirt']);
 
 /** Two of the data's chunks per drawn piece: fewer draw calls, still culled by the half-lap */
 const CHUNK = TRACK_CHUNK * 2;
@@ -24,8 +32,8 @@ const STRIPE_BAND = 0.3;
 /** Kerb width (m), inside the road edge */
 const KERB_WIDTH = 1.1;
 
-/** A point across the track at one sample: `u` metres right of centre, `h` up from the road */
-interface ProfilePoint { u: number; h: number }
+/** A point across the track at one sample: `u` metres right of centre, `h` up from the road, `wall` from where the verge meets the barrier */
+interface ProfilePoint { u: number; h: number; wall?: number }
 type Profile = (i: number) => readonly ProfilePoint[];
 
 /**
@@ -36,6 +44,7 @@ function ribbon(t: TrackData, i0: number, count: number, profile: Profile, tileA
   const cols = profile(i0).length;
   const positions = new Float32Array(count * cols * 3);
   const uvs = new Float32Array(count * cols * 2);
+  const walls = new Float32Array(count * cols);
   for (let k = 0; k < count; k++) {
     const i = (i0 + k) % t.n;
     const pts = profile(i);
@@ -50,6 +59,7 @@ function ribbon(t: TrackData, i0: number, count: number, profile: Profile, tileA
       for (let a = 0; a < 3; a++) {
         positions[o + a] = (t.pos[i * 3 + a] as number) + (t.right[i * 3 + a] as number) * p.u + (t.up[i * 3 + a] as number) * p.h;
       }
+      walls[k * cols + c] = p.wall ?? 10;
       uvs[(k * cols + c) * 2] = across / tileAcross;
       uvs[(k * cols + c) * 2 + 1] = ((i0 + k) * t.ds) / tileAlong;
     }
@@ -67,6 +77,7 @@ function ribbon(t: TrackData, i0: number, count: number, profile: Profile, tileA
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(positions, 3));
   g.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+  g.setAttribute('wall', new THREE.BufferAttribute(walls, 1));
   g.setIndex(index);
   g.computeVertexNormals();
   return g;
@@ -88,10 +99,13 @@ function material(name: TextureName, color: number, extra: THREE.MeshStandardMat
 
 export interface TrackMesh {
   group: THREE.Group;
+  /** What lies flat (road, verge, paint, the ground): the mirror leaves it out */
+  flat: THREE.Object3D[];
   dispose(): void;
 }
 
-export function buildTrackMesh(t: TrackData, shadows: boolean): TrackMesh {
+/** @param shaded a race's track, with its effects (beginFx first); the menus' stay plain */
+export function buildTrackMesh(t: TrackData, shadows: boolean, shaded = false): TrackMesh {
   const palette = THEMES[t.theme];
   const group = new THREE.Group();
   group.name = 'track';
@@ -108,6 +122,9 @@ export function buildTrackMesh(t: TrackData, shadows: boolean): TrackMesh {
     ramp: material('metal', 0x8a8c90, { roughness: 0.7, metalness: 0.5 }),
     paint: new THREE.MeshStandardMaterial({ color: 0xf0f0f0, roughness: 0.8, ...decal }),
   };
+  if (shaded) for (const [name, role] of Object.entries(ROLES)) shade(mats[name as keyof typeof mats], role);
+  const flat: THREE.Object3D[] = [];
+  const flatMats = new Set<THREE.Material>(Object.entries(mats).filter(([name]) => FLAT.has(name)).map(([, m]) => m));
   const geometries: THREE.BufferGeometry[] = [];
   const add = (g: THREE.BufferGeometry, m: THREE.Material, cast: boolean) => {
     const mesh = new THREE.Mesh(g, m);
@@ -116,6 +133,7 @@ export function buildTrackMesh(t: TrackData, shadows: boolean): TrackMesh {
     mesh.matrixAutoUpdate = false;
     mesh.updateMatrix();
     group.add(mesh);
+    if (flatMats.has(m)) flat.push(mesh);
     geometries.push(g);
   };
 
@@ -134,8 +152,8 @@ export function buildTrackMesh(t: TrackData, shadows: boolean): TrackMesh {
     const count = Math.min(CHUNK, t.n - i0) + 1;
     add(ribbon(t, i0, count, (i) => [{ u: -hw(i), h: 0 }, { u: hw(i), h: 0 }], TILE.asphalt, TILE.asphalt), mats.road, false);
     add(mergeGeometries([
-      ribbon(t, i0, count, (i) => [{ u: -edge(i), h: 0 }, { u: -hw(i), h: 0 }], TILE.gravel, TILE.gravel),
-      ribbon(t, i0, count, (i) => [{ u: hw(i), h: 0 }, { u: edge(i), h: 0 }], TILE.gravel, TILE.gravel),
+      ribbon(t, i0, count, (i) => [{ u: -edge(i), h: 0, wall: 0 }, { u: -hw(i), h: 0, wall: t.verge }], TILE.gravel, TILE.gravel),
+      ribbon(t, i0, count, (i) => [{ u: hw(i), h: 0, wall: t.verge }, { u: edge(i), h: 0, wall: 0 }], TILE.gravel, TILE.gravel),
     ]), mats.verge, false);
     const walls: THREE.BufferGeometry[] = [];
     const stripes: THREE.BufferGeometry[] = [];
@@ -143,11 +161,11 @@ export function buildTrackMesh(t: TrackData, shadows: boolean): TrackMesh {
       const e = (i: number) => side * edge(i);
       const o = (i: number) => side * (edge(i) + BARRIER_THICK);
       walls.push(
-        ribbon(t, i0, count, (i) => [{ u: e(i), h: 0 }, { u: e(i), h: BARRIER_HEIGHT - STRIPE_BAND }], TILE.concrete, TILE.concrete),
+        ribbon(t, i0, count, (i) => [{ u: e(i), h: 0, wall: 0 }, { u: e(i), h: BARRIER_HEIGHT - STRIPE_BAND, wall: BARRIER_HEIGHT - STRIPE_BAND }], TILE.concrete, TILE.concrete),
         ribbon(t, i0, count, (i) => [{ u: e(i), h: BARRIER_HEIGHT }, { u: o(i), h: BARRIER_HEIGHT }], TILE.concrete, TILE.concrete),
         ribbon(t, i0, count, (i) => [{ u: o(i), h: BARRIER_HEIGHT }, { u: o(i), h: 0 }], TILE.concrete, TILE.concrete),
       );
-      stripes.push(ribbon(t, i0, count, (i) => [{ u: e(i), h: BARRIER_HEIGHT - STRIPE_BAND }, { u: e(i), h: BARRIER_HEIGHT }], STRIPE_BAND, TILE.stripes));
+      stripes.push(ribbon(t, i0, count, (i) => [{ u: e(i), h: BARRIER_HEIGHT - STRIPE_BAND, wall: BARRIER_HEIGHT - STRIPE_BAND }, { u: e(i), h: BARRIER_HEIGHT, wall: BARRIER_HEIGHT }], STRIPE_BAND, TILE.stripes));
     }
     add(mergeGeometries(walls), mats.barrier, true);
     add(mergeGeometries(stripes), mats.stripe, false);
@@ -192,6 +210,7 @@ export function buildTrackMesh(t: TrackData, shadows: boolean): TrackMesh {
 
   return {
     group,
+    flat,
     dispose() {
       for (const g of geometries) g.dispose();
       for (const m of Object.values(mats)) m.dispose();

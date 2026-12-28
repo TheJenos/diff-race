@@ -68,8 +68,8 @@ export const MOTION_OPTIONS: { value: MotionPref; label: string; hint: string }[
 ];
 export const QUALITIES: { value: Quality; label: string; hint: string }[] = [
   { value: 'low', label: 'Low', hint: 'No shadows, lower resolution, sparse scenery, simple textures' },
-  { value: 'medium', label: 'Medium', hint: 'Shadows, most scenery, photo textures and realistic props (next race)' },
-  { value: 'high', label: 'High', hint: 'Sharp shadows, full scenery, photo textures, realistic props and cars, smooth edges (next race)' },
+  { value: 'medium', label: 'Medium', hint: 'Soft shadows, most scenery, photo textures and realistic props, water and mist (next race)' },
+  { value: 'high', label: 'High', hint: 'Finer shadows, full scenery, realistic cars, reflections in the wet road, thicker mist detail, smooth edges (next race)' },
 ];
 
 export const DEFAULT_BINDINGS: Bindings = {
