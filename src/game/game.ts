@@ -121,9 +121,9 @@ export class Game {
     this.scene.add(this.pickups.group);
     this.scenery = buildScenery(this.track, quality, quality === 'high', this.fx.on);
     this.scene.add(this.scenery.group);
-    this.effects = new Effects(quality);
+    this.effects = new Effects(quality, THEMES[this.track.theme]);
     this.scene.add(this.effects.group);
-    this.fx.addTo(this.scene, [...this.trackMesh.flat, this.effects.marks, this.effects.points], this.env.sun);
+    this.fx.addTo(this.scene, [...this.trackMesh.flat, ...this.effects.unmirrored], this.env.sun);
     const night = THEMES[this.track.theme].night;
     this.nightLights = night ? new NightLights(this.scene, this.scenery.floodlights, quality === 'low' ? 2 : 5) : null;
     this.inputs = new InputRouter(this.abort.signal, () => this.hud.get().phase === 'ready' && !this.paused);
@@ -196,7 +196,6 @@ export class Game {
     this.renderer.setSize(w, h);
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
-    this.effects?.setViewport(h);
   }
 
   /** The player's input for a physics step; one-shot presses reach only the frame's first step */

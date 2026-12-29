@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import type { ThemePalette } from '../../track/themes';
 import type { Quality } from '../../settings';
-import { FINISH, LIB, LIGHT, NORMAL, OCCLUDE, RIM, SOFT_SHADOW, SURFACE } from './glsl';
+import { COAT, FINISH, LIB, LIGHT, NORMAL, OCCLUDE, RIM, SOFT_SHADOW, SURFACE } from './glsl';
 import { fxTextures } from './noise';
 
 /*
@@ -18,7 +18,7 @@ export type FxLevel = 'off' | 'medium' | 'high';
 export const fxLevelFor = (q: Quality): FxLevel => (q === 'low' ? 'off' : q);
 
 /** What a material is on */
-export type Role = 'road' | 'verge' | 'ground' | 'barrier' | 'skirt' | 'prop' | 'model' | 'car' | 'metal' | 'cloth';
+export type Role = 'road' | 'verge' | 'ground' | 'barrier' | 'skirt' | 'prop' | 'model' | 'car' | 'metal' | 'steel' | 'cliff' | 'cloth';
 
 /** Cars that shade the road under them, and lamps that glow in the mist */
 export const MAX_CARS = 8;
@@ -43,6 +43,8 @@ export const fx = {
   fxWet: { value: new THREE.Vector4() },
   fxAbsorb: { value: new THREE.Vector3() },
   fxScatter: { value: new THREE.Color() },
+  fxSand: { value: new THREE.Vector4() },
+  fxStorm: { value: 0 },
   fxShadow: { value: new THREE.Vector2(1 / 90, 1 / 399) },
   fxLamps: { value: Array.from({ length: MAX_LAMPS }, () => new THREE.Vector3(0, -1000, 0)) },
   fxCars: { value: vec4s(MAX_CARS) },
@@ -54,6 +56,9 @@ export const fx = {
 
 let level: FxLevel = 'off';
 let night = false;
+
+/** Whether the race under way is shaded at all */
+export const fxOn = (): boolean => level !== 'off';
 
 /** What the race about to start draws with. `ground`: the height the pools stand at. */
 export function beginFx(p: ThemePalette, quality: Quality, ground: number): FxLevel {
@@ -77,6 +82,9 @@ export function beginFx(p: ThemePalette, quality: Quality, ground: number): FxLe
   const water = new THREE.Color(p.water);
   fx.fxAbsorb.value.set(1 - water.r, 1 - water.g, 1 - water.b).multiplyScalar(1.5);
   fx.fxScatter.value.copy(water).multiplyScalar(0.5);
+  const sand = new THREE.Color(p.dust);
+  fx.fxSand.value.set(sand.r, sand.g, sand.b, p.dustiness);
+  fx.fxStorm.value = p.storm;
   for (const c of fx.fxCars.value) c.w = 0;
   for (const l of fx.fxLamps.value) l.set(0, -1000, 0);
   fx.fxMirrorOn.value = 0;
@@ -93,8 +101,10 @@ const ROLES: Record<Role, Record<string, string>> = {
   skirt: { FX_GLIMMER: '(smoothstep(0.0, 0.02, fxPool(fxNear)) * exp(-max(vFxPos.y - fxWet.z, 0.0) * 0.6))' },
   prop: { FX_PROP: '', FX_FOOT: '', FX_RIM: '0.35', FX_GLIMMER: '(1.3 * smoothstep(0.0, 0.02, fxPool(fxNear)) * exp(-max(vFxPos.y - fxWet.z, 0.0) * 0.45))' },
   model: { FX_FOOT: '', FX_RIM: '0.35', FX_GLIMMER: '(1.3 * smoothstep(0.0, 0.02, fxPool(fxNear)) * exp(-max(vFxPos.y - fxWet.z, 0.0) * 0.45))' },
-  car: { FX_RIM: '0.6', FX_GRIME: '' },
+  car: { FX_RIM: '0.6', FX_GRIME: '', FX_WEAR: '1.0' },
   metal: { FX_RIM: '0.22' },
+  steel: { FX_RIM: '0.4', FX_WEAR: '0.7' },
+  cliff: { FX_CLIFF: '' },
   cloth: { FX_CLOTH: '' },
 };
 
@@ -202,6 +212,7 @@ ${LIB}`);
   s = swap(s, '#include <clearcoat_normal_fragment_begin>', `${NORMAL}\n#include <clearcoat_normal_fragment_begin>`);
   // Three expands its chunks after this, so the one to change is put in already expanded.
   s = swap(s, '#include <lights_fragment_begin>', swap(THREE.ShaderChunk.lights_fragment_begin, 'getShadow( directionalShadowMap[ i ]', 'fxSoftShadow( directionalShadowMap[ i ]'));
+  s = swap(s, '#include <lights_physical_fragment>', `#include <lights_physical_fragment>\n${COAT}`);
   s = swap(s, '#include <lights_fragment_end>', `#include <lights_fragment_end>\n${LIGHT}`);
   s = swap(s, 'vec3 totalDiffuse =', `${OCCLUDE}\nvec3 totalDiffuse =`);
   s = swap(s, '#include <opaque_fragment>', `${RIM}\n#include <opaque_fragment>`);

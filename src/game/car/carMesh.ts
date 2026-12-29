@@ -8,7 +8,9 @@ import type { Zone } from './damage';
 import { dentSize, dentVertices, landing, renormal, type Bounds, type Dent } from './deform';
 import { carModelFor, realCarMaterials, type CarModel } from '../models';
 import { skyReflection } from '../world/sky';
-import { shade } from '../world/fx/shade';
+import { fxOn, shade } from '../world/fx/shade';
+import { settings } from '../settings';
+import { armament, GUN_TIP, GUN_X, numberPicture } from './armament';
 import type { ThemePalette } from '../track/themes';
 
 /*
@@ -17,6 +19,8 @@ import type { ThemePalette } from '../track/themes';
  * a spoiler, lights, a roof turret and four wheels. Geometry is shared between all cars;
  * materials are per paint colour. A kit model (models.ts) can stand in for the body and wheels;
  * the realistic one keeps its own materials, in a clear-coated paint that reflects the sky.
+ * Above low quality every car also carries armament.ts's hardware: gatling guns in place of the
+ * plain turret, exhaust stacks, bumpers, armour and its racing number.
  *
  * Car space as in params.ts: forward -z, right +x, up +y, origin at the chassis centre.
  */
@@ -43,6 +47,7 @@ function extrude(profile: readonly [number, number][], width: number, bevel: num
 }
 
 let shared: ReturnType<typeof buildShared> | null = null;
+let flashMat: THREE.MeshBasicMaterial | null = null;
 let flameGeo: THREE.BufferGeometry | null = null;
 let flameMat: THREE.MeshBasicMaterial | null = null;
 
@@ -150,7 +155,16 @@ function realPaint(color: number, model: THREE.MeshStandardMaterial): THREE.Mesh
 export function useReflections(palette: ThemePalette): void {
   sky = skyReflection(palette);
   for (const m of [...paints.values(), ...realPaints.values()]) shade(m, 'car');
-  for (const m of [...realCarMaterials(), ...Object.values(mats())]) shade(m, 'metal');
+  const { steel, armour, ...plain } = mats();
+  for (const m of [...realCarMaterials(), ...Object.values(plain)]) shade(m, 'metal');
+  for (const m of [steel, armour]) shade(m, 'steel');
+  for (const m of numbers.values()) shade(m, 'car');
+  // Polished steel is mostly what it reflects: without a sky it would be black.
+  for (const m of [steel, armour, plain.chrome, plain.dark, plain.glass, ...numbers.values()]) {
+    m.envMap = fxOn() ? sky : null;
+    m.envMapIntensity = m === steel || m === plain.chrome ? 1.15 : 0.7;
+    m.needsUpdate = true;
+  }
   for (const m of realPaints.values()) {
     m.envMap = sky;
     m.needsUpdate = true;
@@ -174,7 +188,7 @@ function outlineMaterial(color: number): THREE.MeshBasicMaterial {
   }
   return m;
 }
-let fixedMats: Record<'glass' | 'armour' | 'dark' | 'wheel' | 'chrome' | 'head' | 'tail' | 'trim', THREE.MeshStandardMaterial> | null = null;
+let fixedMats: Record<'glass' | 'steel' | 'armour' | 'dark' | 'wheel' | 'chrome' | 'head' | 'tail' | 'trim', THREE.MeshStandardMaterial> | null = null;
 
 function paint(color: number): THREE.MeshStandardMaterial {
   let m = paints.get(color);
@@ -185,8 +199,23 @@ function paint(color: number): THREE.MeshStandardMaterial {
   return m;
 }
 
+/** Number plates, by paint and stripe */
+const numbers = new Map<string, THREE.MeshStandardMaterial>();
+
+function numberMaterial(color: number, stripe: number): THREE.MeshStandardMaterial {
+  const key = `${color}|${stripe}`;
+  let m = numbers.get(key);
+  if (!m) {
+    m = new THREE.MeshStandardMaterial({ map: numberPicture(color, stripe), roughness: 0.5, metalness: 0.3, envMap: fxOn() ? sky : null, envMapIntensity: 0.7 });
+    numbers.set(key, shade(m, 'car'));
+  }
+  return m;
+}
+
 function mats() {
   fixedMats ??= {
+    // Gunmetal and bare steel, in the colours baked into the hardware (armament.ts).
+    steel: new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.38, metalness: 0.78 }),
     glass: new THREE.MeshStandardMaterial({ color: 0x10151c, roughness: 0.15, metalness: 0.6 }),
     // Tread plate, photo-scanned where it's loaded (surfaces.ts).
     armour: new THREE.MeshStandardMaterial({ metalness: 0.6, ...(surfaceParams('metal', 0x5b5d61, TILE.metal) ?? { color: 0x5b5d61, map: texture('metal'), roughness: 0.6, metalness: 0.7 }) }),
@@ -224,6 +253,17 @@ export class CarMesh {
   /** The wheels in one mesh, standing in for the four moving ones at a distance */
   private readonly farWheels: THREE.Mesh;
   private near = true;
+  /** The gatlings' turning barrels and the flashes at their muzzles, left and right (none on low quality) */
+  private readonly rotors: THREE.Mesh[] = [];
+  private readonly flashes: THREE.Mesh[] = [];
+  /** The missile pod, up while there's a missile in it */
+  private pod: THREE.Mesh | null = null;
+  private podUp = 0;
+  private podWanted = false;
+  /** When the guns last fired (ms), how fast their barrels are turning (rad/s), and the last frame's time */
+  private firedAt = -Infinity;
+  private spin = 0;
+  private lastTick = 0;
   /** The high-visibility outline (a slightly bigger copy of the body, inside out), made on first use */
   private outline: THREE.Group | null = null;
   private readonly outlineColor: number;
@@ -312,8 +352,12 @@ export class CarMesh {
     detail(part(g.turretBase, m.dark, false, 0, 0, 0, this.turret));
     this.guns.position.set(0, 0.26, 0);
     this.turret.add(this.guns);
-    part(g.turretBody, m.armour, true, 0, 0, 0, this.guns);
-    detail(part(g.barrels, m.dark, false, 0, 0, 0, this.guns));
+    if (settings.get().quality === 'low') {
+      part(g.turretBody, m.armour, true, 0, 0, 0, this.guns);
+      detail(part(g.barrels, m.dark, false, 0, 0, 0, this.guns));
+    } else {
+      this.arm(part, detail, numberMaterial(color, stripe));
+    }
 
     this.params.wheels.forEach((mount, k) => {
       const at = kit?.wheels[k];
@@ -330,6 +374,66 @@ export class CarMesh {
     // Far away, the realistic car's wheels are plain shapes (no vertex colours): dark rubber.
     this.farWheels = part(kit ? kit.farWheels : g.farWheels, kit?.parts ? m.dark : m.wheel, false);
     this.farWheels.visible = false;
+  }
+
+  /** Bolt on the hardware (armament.ts): the guns on the turret, the rest on the body */
+  private arm(
+    part: (geo: THREE.BufferGeometry, mat: THREE.Material, shadow: boolean, x?: number, y?: number, z?: number, parent?: THREE.Object3D) => THREE.Mesh,
+    detail: <T extends THREE.Object3D>(o: T) => T,
+    number: THREE.Material,
+  ): void {
+    const { steel } = mats();
+    const a = armament(this.kit ?? { front: -2.26, rear: 2.26, halfWidth: BODY_WIDTH / 2, roof: 0.92 });
+    part(a.cradle, steel, true, 0, 0, 0, this.guns);
+    flashMat ??= new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide, fog: false });
+    for (const s of [-1, 1]) {
+      this.rotors.push(detail(part(a.rotor, steel, false, s * GUN_X, 0, 0, this.guns)));
+      const f = part(a.flash, flashMat, false, s * GUN_X, 0, -GUN_TIP - 0.02, this.guns);
+      f.receiveShadow = false;
+      f.visible = false;
+      this.flashes.push(f);
+    }
+    detail(part(a.hardware, steel, true));
+    detail(part(a.numbers, number, false));
+    this.pod = part(a.pod, steel, false, 0, 0, 1.12);
+    this.pod.visible = false;
+  }
+
+  /** A round left the guns */
+  fire(): void {
+    this.firedAt = performance.now();
+  }
+
+  /** Where a flash at the guns' muzzles is, in the world */
+  muzzleAt(out: THREE.Vector3): THREE.Vector3 {
+    return this.guns.localToWorld(out.set(0, 0, -GUN_TIP - 0.2));
+  }
+
+  /** Whether the car has missiles to show: the pod rises out of the deck for them */
+  setMissiles(on: boolean): void {
+    this.podWanted = on;
+  }
+
+  /** What moves by itself, once a frame: the barrels spin up to fire and run down after, the guns take turns to flash */
+  animate(): void {
+    if (!this.pod) return;
+    const now = performance.now();
+    const dt = Math.min(0.05, (now - this.lastTick) / 1000);
+    this.lastTick = now;
+    const firing = now - this.firedAt < 130;
+    this.spin += ((firing ? 42 : 0) - this.spin) * (1 - Math.exp(-dt * (firing ? 14 : 1.8)));
+    this.rotors.forEach((r, i) => { r.rotation.z += (i ? -1 : 1) * this.spin * dt; });
+    const turn = Math.floor(now / 45) % 2;
+    this.flashes.forEach((f, i) => {
+      f.visible = firing && i === turn;
+      if (!f.visible) return;
+      f.rotation.z = Math.random() * Math.PI;
+      f.scale.setScalar(1.2 + Math.random() * 0.8);
+    });
+    const step = Math.sign((this.podWanted ? 1 : 0) - this.podUp) * dt * 2.5;
+    this.podUp = Math.max(0, Math.min(1, this.podUp + step));
+    this.pod.visible = this.podUp > 0;
+    this.pod.position.y = 0.34 - 0.62 * (1 - this.podUp) ** 2;
   }
 
   /** Wheels from the simulation: travel, steering and roll */

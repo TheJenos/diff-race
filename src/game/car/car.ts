@@ -65,6 +65,7 @@ export class Car {
     g.quaternion.slerpQuaternions(this.prevRot, this.currRot, alpha);
     this.view.updateWheels(this.body.wheels, this.body.steer);
     this.view.flushDents();
+    this.view.animate();
     if (this.body.puppet) return;
     this.view.setBraking(this.braking);
     this.view.setNitro(this.body.nitroActive);

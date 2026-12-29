@@ -38,6 +38,13 @@ export interface ThemePalette {
   mist: number;
   /** Light that catches the edges of cars and props */
   rim: number;
+  /** The dust the cars trail, as it shows on screen, and how much of it lies on the road (0..1) */
+  dust: number;
+  dustiness: number;
+  /** Dark broken cloud overhead, lit from below by a low sun (0: just thin high cloud .. 1) */
+  storm: number;
+  /** Canyon walls round the horizon, telegraph poles and derricks along the road */
+  canyon: boolean;
 }
 
 export const THEMES: Record<ThemeId, ThemePalette> = {
@@ -48,14 +55,17 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     hemiSky: 0xb4c4d8, hemiGround: 0x5a4c3c, hemiIntensity: 1.7,
     road: 0x6e6e70, verge: 0x8a7a64, ground: 0x6b6152, barrier: 0xb8b4ab, stripe: 0xf2b21b,
     night: false, puddles: 0.3, pools: 0.46, water: 0x3f7f78, mist: 0.024, rim: 0xffc890,
+    dust: 0x7d7468, dustiness: 0.22, storm: 0, canyon: false,
   },
+  // Dusk in a red canyon: the sun low behind everything, a dark sky over a burning horizon.
   quarry: {
     name: 'Red Quarry',
-    skyTop: 0x5f8dc0, skyHorizon: 0xe9d1a6, fog: 0xd3bf98, fogFar: 640,
-    sun: 0xfff1d8, sunIntensity: 3.0, sunDir: { x: 0.4, y: 0.75, z: -0.5 },
-    hemiSky: 0xbcd4f0, hemiGround: 0x8a5a3a, hemiIntensity: 1.6,
-    road: 0x7a7066, verge: 0xb07a52, ground: 0xa66f48, barrier: 0xc9c0b0, stripe: 0xe0451f,
-    night: false, puddles: 0.12, pools: 0.32, water: 0x3cb0a8, mist: 0.011, rim: 0xffe6c0,
+    skyTop: 0x56698a, skyHorizon: 0xffae66, fog: 0x96583c, fogFar: 640,
+    sun: 0xffa45c, sunIntensity: 3.4, sunDir: { x: 0.5, y: 0.24, z: -0.83 },
+    hemiSky: 0x9aa4c8, hemiGround: 0x8a4a2a, hemiIntensity: 1.75,
+    road: 0x7a6a5e, verge: 0xb06c42, ground: 0xa8603a, barrier: 0xc9bcae, stripe: 0xf0b01c,
+    night: false, puddles: 0.07, pools: 0.2, water: 0x4a8a80, mist: 0.006, rim: 0xc87840,
+    dust: 0xb0683c, dustiness: 1, storm: 1, canyon: true,
   },
   foundry: {
     name: 'Black Foundry',
@@ -64,5 +74,6 @@ export const THEMES: Record<ThemeId, ThemePalette> = {
     hemiSky: 0x4a5478, hemiGround: 0x3a1c0c, hemiIntensity: 1.1,
     road: 0x5a5a5e, verge: 0x4a3a30, ground: 0x2e241e, barrier: 0x8d8a85, stripe: 0xff8a1a,
     night: true, puddles: 0.34, pools: 0.42, water: 0x3a4a34, mist: 0.026, rim: 0x8fa8ff,
+    dust: 0x3d3632, dustiness: 0.3, storm: 0, canyon: false,
   },
 };

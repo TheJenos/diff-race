@@ -7,6 +7,9 @@ import { groundLevel } from '../../track/ground';
 import { frameAt, newFrame } from '../../track/sample';
 import { CAR } from '../../car/params';
 import { buildFlags, type Flags } from '../flags';
+import { buildCanyon, type Canyon } from '../canyon';
+import { buildTrackside, type Trackside } from '../trackside';
+import { Meteors } from '../meteors';
 import { Mirror, unmirrored } from './mirror';
 import { beginFx, fx, setCars, UNMIRRORED, type CarFootprint } from './shade';
 
@@ -25,6 +28,10 @@ export class RaceFx {
   readonly on: boolean;
   private mirror: Mirror | null;
   private readonly flags: Flags | null;
+  private readonly trackside: Trackside | null;
+  private readonly canyon: Canyon | null;
+  private readonly meteors: Meteors | null;
+  private last = 0;
   private readonly frame = newFrame();
   private readonly point = new THREE.Vector3();
   private readonly normal = new THREE.Vector3();
@@ -37,14 +44,18 @@ export class RaceFx {
     this.mist = fx.fxMist.value.x;
     this.mirror = level === 'high' ? new Mirror() : null;
     this.flags = this.on ? buildFlags(track, level === 'high') : null;
+    this.trackside = this.on ? buildTrackside(track, level === 'high') : null;
+    const canyon = this.on && THEMES[track.theme].canyon;
+    this.canyon = canyon ? buildCanyon(track) : null;
+    this.meteors = canyon ? new Meteors() : null;
     camera.layers.enable(UNMIRRORED);
   }
 
-  /** Put the flags up, and keep what lies flat on the road out of the mirror */
+  /** Put up what stands round the track, and keep what lies flat on the road out of the mirror */
   addTo(scene: THREE.Scene, flat: THREE.Object3D[], sun: THREE.DirectionalLight): void {
     this.sun = sun;
-    if (this.flags) scene.add(this.flags.group);
-    unmirrored(...flat);
+    for (const o of [this.flags, this.trackside, this.canyon, this.meteors]) if (o) scene.add(o.group);
+    unmirrored(...flat, ...(this.meteors?.group.children ?? []));
   }
 
   /** Turned down mid-race: the costly parts go at once, the rest from the next race. Turned up again, they come back. */
@@ -64,7 +75,11 @@ export class RaceFx {
     renderer.info.autoReset = false;
     renderer.info.reset();
     if (this.on) {
-      fx.fxTime.value = performance.now() / 1000;
+      const now = performance.now() / 1000;
+      fx.fxTime.value = now;
+      this.trackside?.update(now);
+      this.meteors?.update(Math.min(0.1, now - this.last), this.camera);
+      this.last = now;
       setCars(racers.filter((r) => !r.wrecked).map((r) => this.footprint(r)), this.camera.position, REST);
       // The mirror borrows the last frame's shadows: none yet (the first frame), no mirror yet.
       const shadows = !this.sun?.castShadow || this.sun.shadow.map !== null;
@@ -86,7 +101,9 @@ export class RaceFx {
   dispose(): void {
     this.mirror?.dispose();
     this.mirror = null;
-    this.flags?.group.removeFromParent();
-    this.flags?.dispose();
+    for (const o of [this.flags, this.trackside, this.canyon, this.meteors]) {
+      o?.group.removeFromParent();
+      o?.dispose();
+    }
   }
 }

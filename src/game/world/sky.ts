@@ -30,6 +30,21 @@ export function skyReflection(p: ThemePalette): THREE.CanvasTexture {
     g.fillStyle = `#${c.getHexString()}`;
     g.fillRect(0, y, w, 1);
   }
+  // The glow round a low sun: what makes steel and lacquer glint when it's behind them.
+  if (!p.night) {
+    const d = new THREE.Vector3(p.sunDir.x, p.sunDir.y, p.sunDir.z).normalize();
+    const x = (Math.atan2(d.z, d.x) / (Math.PI * 2) + 0.5) * w;
+    const y = (0.5 - Math.asin(d.y) / Math.PI) * h;
+    const sun = new THREE.Color(p.sun).getStyle();
+    // Drawn again a whole turn away, for a sun near the picture's edge.
+    for (const at of [x - w, x, x + w]) {
+      const glow = g.createRadialGradient(at, y, 0, at, y, h * 0.22);
+      glow.addColorStop(0, sun);
+      glow.addColorStop(1, sun.replace('rgb(', 'rgba(').replace(')', ',0)'));
+      g.fillStyle = glow;
+      g.fillRect(0, 0, w, h);
+    }
+  }
   t = new THREE.CanvasTexture(canvas);
   t.mapping = THREE.EquirectangularReflectionMapping;
   t.colorSpace = THREE.SRGBColorSpace;

@@ -151,7 +151,12 @@ export class RaceSession {
           sfx.hitTick();
         }
       },
-      fired: (shooter) => sfx.gunBurst(this.volumeAt(shooter)),
+      fired: (shooter) => {
+        sfx.gunBurst(this.volumeAt(shooter));
+        shooter.car.view.fire();
+        const at = shooter.car.view.muzzleAt(new THREE.Vector3());
+        this.effects.flash(at.x, at.y + 0.3, at.z, 60 * this.volumeAt(shooter));
+      },
       missile: (shooter) => sfx.missileLaunch(this.volumeAt(shooter)),
       explosion: (x, _y, z, size) => sfx.explosion(this.volumeAtPoint(x, z) * Math.min(1, size / 4)),
       pickup: (r, kind, defence, spikes) => {
@@ -282,7 +287,8 @@ export class RaceSession {
     this.debrisFrame(dt);
     for (const r of this.racers.list) {
       if (r.wrecked) continue;
-      this.effects.fromCar(r.car.body, dt);
+      this.effects.fromCar(r.car.body, dt, this.racers.eye);
+      r.car.view.setMissiles(!r.remote && r.missiles > 0);
       // Damaged cars smoke, badly damaged ones burn.
       const k = r.damage.armour / r.damage.max;
       if (k < 0.5 && Math.random() < dt * (k < 0.25 ? 26 : 12)) {

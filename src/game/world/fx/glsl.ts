@@ -23,18 +23,24 @@ uniform vec3 fxRim;
 uniform vec4 fxWet;          // puddle cover, pool cover, water level (y), sun strength
 uniform vec3 fxAbsorb;
 uniform vec3 fxScatter;
+uniform vec4 fxSand;         // the dust lying about, and how much of it is on the road
+uniform float fxStorm;       // how much dark cloud there is overhead
 
 float fxDither(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }
 
 /** The sky in direction d (display) */
 vec3 fxSky(vec3 d) {
   float h = max(d.y, 0.0);
-  vec3 c = mix(fxSkyHorizon, fxSkyTop, pow(h, 0.55));
+  vec3 c = mix(fxSkyHorizon, fxSkyTop, pow(h, mix(0.55, 0.36, fxStorm)));
   // Thin cloud on a flat layer, drifting, fading out toward the horizon.
   vec2 uv = d.xz / (h + 0.12) * 0.09 + fxTime * vec2(0.0011, 0.0006);
   float n = textureLod(fxNoise, uv, 0.0).r * 0.65 + textureLod(fxNoise, uv * 3.1, 0.0).g * 0.35;
-  c = mix(c, fxSkyHorizon * 1.15 + fxSkyTop * 0.35, smoothstep(0.5, 0.95, n) * smoothstep(0.02, 0.3, h) * 0.55);
+  c = mix(c, fxSkyHorizon * 1.15 + fxSkyTop * 0.35, smoothstep(0.5, 0.95, n) * smoothstep(0.02, 0.3, h) * 0.55 * (1.0 - fxStorm));
   float s = max(dot(d, fxSunDir), 0.0);
+  // Storm cloud, broken: dark on top of the light, its thin edges lit from below toward the sun.
+  float deck = smoothstep(0.26, 0.6, n);
+  vec3 under = mix(fxSkyTop * 0.5 + fxSkyHorizon * 0.04, fxSkyHorizon * 0.75, (0.12 + 0.88 * pow(s, 3.0)) * (1.0 - smoothstep(0.4, 0.95, n)) * (1.0 - h * 0.6));
+  c = mix(c, under, fxStorm * deck * smoothstep(0.04, 0.3, h) * 0.92);
   return c + fxSunDisplay * fxWet.w * (0.30 * pow(s, 12.0) + 0.35 * pow(s, 90.0) + smoothstep(0.9993, 0.9997, s));
 }
 
@@ -212,6 +218,9 @@ vec3 fxUp = inverseTransformDirection(normalize(vNormal), viewMatrix);
   float fxIn = fxPuddle(vFxPos.xz) - (1.0 - smoothstep(0.985, 0.997, fxUp.y)) * 0.6;
   float fxDamp = smoothstep(-0.22, 0.0, fxIn);
   float fxPond = smoothstep(0.0, 0.05, fxIn);
+  // Dust blown over it in drifts, thinner where it's damp.
+  float fxDrift = smoothstep(0.15, 0.95, texture2D(fxNoise, vFxPos.xz * 0.011 + 0.4).g * 0.45 + texture2D(fxNoise, vFxPos.zx * 0.13).r * 0.3 + texture2D(fxNoise, vFxPos.xz * 0.61).b * 0.25) * fxSand.w * (1.0 - fxDamp);
+  diffuseColor.rgb = mix(diffuseColor.rgb, fxSand.rgb * (0.6 + 0.5 * texture2D(fxNoise, vFxPos.xz * 0.9).b), fxDrift * 0.6);
   diffuseColor.rgb *= mix(1.0, 0.5, fxDamp);
   roughnessFactor = mix(roughnessFactor * mix(1.0, 0.6, fxDamp), 0.08, fxPond);
 #endif
@@ -248,11 +257,53 @@ vec3 fxUp = inverseTransformDirection(normalize(vNormal), viewMatrix);
 #ifdef FX_CARS
   fxOpen *= fxCarShade(vFxPos);
 #endif
+#ifdef FX_CLIFF
+  // Rock laid down in beds: bands of colour that wander a little along the wall, dark in the
+  // gullies, scree at the foot.
+  float fxWarp = texture2D(fxNoise, vFxPos.xz * 0.0021).r * 9.0;
+  float fxBed = texture2D(fxNoise, vec2(0.37, (vFxPos.y + fxWarp) * 0.031)).r * 0.6 + texture2D(fxNoise, vec2(0.71, (vFxPos.y + fxWarp * 0.6) * 0.11)).g * 0.4;
+  float fxGully = texture2D(fxNoise, vec2((vFxPos.x - vFxPos.z) * 0.011, vFxPos.y * 0.0022)).g;
+  float fxFace = 1.0 - smoothstep(0.35, 0.75, fxUp.y);
+  diffuseColor.rgb *= mix(vec3(1.0), mix(vec3(0.52, 0.42, 0.40), vec3(1.35, 1.12, 0.95), smoothstep(0.3, 0.7, fxBed)), fxFace);
+  fxOpen *= mix(1.0, 0.45 + 0.75 * fxGully, fxFace);
+  diffuseColor.rgb *= mix(1.0, 0.6 + 0.5 * fxGully, fxFace);
+#endif
+#ifdef FX_WEAR
+  // Scratches along the panels, chips down to the metal (most on edges and low on the body) and
+  // rust round them, laid on from whichever side the panel faces.
+  vec3 fxSkin = abs(cross(dFdx(vFxObj), dFdy(vFxObj)));
+  vec2 fxOn = fxSkin.x > max(fxSkin.y, fxSkin.z) ? vFxObj.zy : fxSkin.y > fxSkin.z ? vFxObj.zx : vFxObj.xy;
+  float fxPixel = max(length(fwidth(vFxObj)), 1e-5);
+  float fxLod = log2(fxPixel * 256.0);
+  float fxBend = smoothstep(9.0, 40.0, length(fwidth(normalize(vNormal))) / fxPixel);
+  float fxPatch = textureLod(fxNoise, fxOn * 0.31 + 0.17, max(fxLod - 1.7, 0.0)).r;
+  float fxFleck = textureLod(fxNoise, fxOn * 2.6, max(fxLod + 1.4, 0.0)).g * 0.6 + textureLod(fxNoise, fxOn * 7.3, max(fxLod + 2.9, 0.0)).r * 0.4;
+  float fxBare = fxFleck + fxPatch * 0.3 + fxBend * 0.32 + smoothstep(0.1, -0.4, vFxObj.y) * 0.08;
+  float fxChip = smoothstep(1.0, 1.04, fxBare);
+  float fxRust = smoothstep(0.88, 1.02, fxBare) * (1.0 - fxChip);
+  float fxLine = textureLod(fxNoise, vec2(fxOn.x * 0.21, fxOn.y * 5.3), max(fxLod + 2.4, 0.0)).r;
+  float fxCross = textureLod(fxNoise, vec2(fxOn.x + fxOn.y * 0.6, (fxOn.y - fxOn.x * 0.6) * 21.0) * 0.27, max(fxLod + 2.5, 0.0)).g;
+  float fxScratch = max(smoothstep(0.93, 0.985, fxLine) * smoothstep(0.35, 0.6, fxPatch), smoothstep(0.95, 0.99, fxCross) * smoothstep(0.5, 0.75, 1.0 - fxPatch));
+  float fxWorn = clamp(max(fxChip, fxScratch * 0.75), 0.0, 1.0) * FX_WEAR;
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.13, 0.045, 0.016), fxRust * 0.75 * FX_WEAR);
+  roughnessFactor = mix(roughnessFactor, 0.9, fxRust * 0.8 * FX_WEAR);
+  metalnessFactor = mix(metalnessFactor, 0.0, fxRust * 0.8 * FX_WEAR);
+  diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.3, 0.29, 0.28), fxWorn);
+  metalnessFactor = mix(metalnessFactor, 0.85, fxWorn);
+  roughnessFactor = mix(roughnessFactor, 0.42, fxWorn);
+#endif
 #ifdef FX_GRIME
   // Road dirt up a car's flanks, thrown up from the wheels.
   float fxMuck = smoothstep(0.12, -0.42, vFxObj.y + (texture2D(fxNoise, vFxObj.zy * 0.33 + vFxObj.x * 0.11).g - 0.5) * 0.5);
   diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.045, 0.038, 0.03), fxMuck * 0.6);
   roughnessFactor = mix(roughnessFactor, 0.85, fxMuck * 0.7);
+#endif
+`;
+
+/** Once three has worked out the material: no lacquer where the paint is gone */
+export const COAT = /* glsl */`
+#if defined(FX_WEAR) && defined(USE_CLEARCOAT)
+  material.clearcoat *= 1.0 - max(fxWorn, fxRust * 0.8);
 #endif
 `;
 

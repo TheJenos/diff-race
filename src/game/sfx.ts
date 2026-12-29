@@ -1,22 +1,60 @@
 import { audioContext, noiseBuffer, sfxBus, thud, tone } from './audio';
-import { gearAt } from './car/drivetrain';
+import { newRevs, stepRevs } from './car/revs';
 import type { CarBody } from './car/carBody';
 
 /*
- * The player's car, heard: a synthesised V8 (two detuned oscillators through a low-pass, pitched
- * by the pretend gears' revs), a tyre screech (band-passed noise, louder the more the tyres
- * slide), a nitro hiss, and thuds for crashes and hard landings.
+ * The player's car, heard, all synthesised. The engine is a V8's firing order written out as a
+ * waveform (an uneven burble low down, a howl high up), pitched by revs.ts, through a drive stage
+ * that growls harder under load, with gear changes, exhaust pops and the intake's hiss. The tyres
+ * chirp as they let go, squeal in two notes that rise with the slide and the speed, and rumble
+ * over loose ground. Then the wind, the nitro's hiss, and thuds for hard landings.
  */
+
+/** Cylinder strengths over one engine cycle (two turns): uneven, as a cross-plane V8 sounds */
+const FIRING = [1, 0.72, 0.9, 0.6, 0.97, 0.66, 0.84, 0.76];
+/** Engine cycles a second at idle, and how many more at the limiter */
+const CYCLE = { idle: 7, range: 45 };
+
+/** One engine cycle as a wave: eight pulses, each a sharp rise and a ringing fall */
+function firingWave(c: AudioContext): PeriodicWave {
+  const n = 512;
+  const wave = new Float32Array(n);
+  FIRING.forEach((power, k) => {
+    for (let i = 0; i < n; i++) {
+      const t = ((i / n - k / FIRING.length + 1) % 1) * FIRING.length;
+      wave[i] = wave[i]! + power * Math.exp(-t * 2.6) * Math.sin(t * Math.PI * 1.9);
+    }
+  });
+  const harmonics = 96;
+  const real = new Float32Array(harmonics);
+  const imag = new Float32Array(harmonics);
+  for (let h = 1; h < harmonics; h++) {
+    for (let i = 0; i < n; i++) {
+      const a = (2 * Math.PI * h * i) / n;
+      real[h] = real[h]! + (wave[i]! * Math.cos(a) * 2) / n;
+      imag[h] = imag[h]! + (wave[i]! * Math.sin(a) * 2) / n;
+    }
+  }
+  return c.createPeriodicWave(real, imag);
+}
+
+/** Soft clipping: harder driven, more growl */
+function growl(): Float32Array<ArrayBuffer> {
+  const curve = new Float32Array(257);
+  for (let i = 0; i < curve.length; i++) curve[i] = Math.tanh((i / 128 - 1) * 2.4);
+  return curve;
+}
 
 export class CarSounds {
   private readonly nodes: AudioNode[] = [];
   private readonly sources: AudioScheduledSourceNode[] = [];
-  private readonly a: OscillatorNode;
-  private readonly b: OscillatorNode;
-  private readonly engine: GainNode;
+  private readonly engine: OscillatorNode[] = [];
+  private readonly drive: GainNode;
   private readonly tone: BiquadFilterNode;
-  private readonly screech: GainNode;
-  private readonly hiss: GainNode;
+  private readonly out: GainNode;
+  private readonly noises: Record<'squeal' | 'squeal2' | 'gravel' | 'intake' | 'wind' | 'hiss', { filter: BiquadFilterNode; gain: GainNode } | null>;
+  private readonly revs = newRevs();
+  private sliding = false;
   private lastGrounded = 4;
   private airTime = 0;
 
@@ -26,70 +64,97 @@ export class CarSounds {
     return c && bus ? new CarSounds(c, bus) : null;
   }
 
-  private constructor(private readonly c: AudioContext, bus: GainNode) {
-    this.engine = c.createGain();
-    this.engine.gain.value = 0;
-    this.tone = c.createBiquadFilter();
+  private constructor(private readonly c: AudioContext, private readonly bus: GainNode) {
+    const own = <T extends AudioNode>(n: T): T => {
+      this.nodes.push(n);
+      return n;
+    };
+    this.drive = own(c.createGain());
+    const shaper = own(c.createWaveShaper());
+    shaper.curve = growl();
+    this.tone = own(c.createBiquadFilter());
     this.tone.type = 'lowpass';
-    this.tone.Q.value = 2;
-    this.a = c.createOscillator();
-    this.a.type = 'sawtooth';
-    this.b = c.createOscillator();
-    this.b.type = 'square';
-    this.b.detune.value = -1200 + 7;
-    const mixB = c.createGain();
-    mixB.gain.value = 0.5;
-    this.a.connect(this.tone);
-    this.b.connect(mixB).connect(this.tone);
-    this.tone.connect(this.engine).connect(bus);
-
-    const noise = noiseBuffer();
-    this.screech = c.createGain();
-    this.screech.gain.value = 0;
-    this.hiss = c.createGain();
-    this.hiss.gain.value = 0;
-    if (noise) {
-      const n1 = c.createBufferSource();
-      n1.buffer = noise;
-      n1.loop = true;
-      const band = c.createBiquadFilter();
-      band.type = 'bandpass';
-      band.frequency.value = 2100;
-      band.Q.value = 6;
-      n1.connect(band).connect(this.screech).connect(bus);
-      const n2 = c.createBufferSource();
-      n2.buffer = noise;
-      n2.loop = true;
-      const high = c.createBiquadFilter();
-      high.type = 'highpass';
-      high.frequency.value = 3500;
-      n2.connect(high).connect(this.hiss).connect(bus);
-      n1.start();
-      n2.start(0, 0.5);
-      this.sources.push(n1, n2);
-      this.nodes.push(band, high);
+    this.tone.Q.value = 1.2;
+    this.out = own(c.createGain());
+    this.out.gain.value = 0;
+    this.drive.connect(shaper).connect(this.tone).connect(this.out).connect(bus);
+    // Two banks a hair apart, and a sine an octave down for the weight.
+    const wave = firingWave(c);
+    for (const [detune, volume, plain] of [[0, 0.6, false], [9, 0.45, false], [0, 0.35, true]] as const) {
+      const o = c.createOscillator();
+      if (!plain) o.setPeriodicWave(wave);
+      o.detune.value = detune;
+      const g = own(c.createGain());
+      g.gain.value = volume;
+      o.connect(g).connect(this.drive);
+      o.start();
+      this.engine.push(o);
+      this.sources.push(o);
     }
-    this.a.start();
-    this.b.start();
-    this.sources.push(this.a, this.b);
-    this.nodes.push(mixB, this.tone, this.engine, this.screech, this.hiss);
+    const noise = (type: BiquadFilterType, hz: number, q: number) => {
+      const buffer = noiseBuffer();
+      if (!buffer) return null;
+      const src = c.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+      const filter = own(c.createBiquadFilter());
+      filter.type = type;
+      filter.frequency.value = hz;
+      filter.Q.value = q;
+      const gain = own(c.createGain());
+      gain.gain.value = 0;
+      src.connect(filter).connect(gain).connect(bus);
+      src.start(0, Math.random());
+      this.sources.push(src);
+      return { filter, gain };
+    };
+    this.noises = {
+      squeal: noise('bandpass', 1500, 14), squeal2: noise('bandpass', 2350, 18), gravel: noise('lowpass', 420, 0.8),
+      intake: noise('bandpass', 900, 1.2), wind: noise('lowpass', 700, 0.4), hiss: noise('highpass', 3500, 0.7),
+    };
   }
 
   update(car: CarBody, throttle: number, dt: number): void {
     const t = this.c.currentTime;
-    const { rpm } = gearAt(car.speed);
     const air = car.grounded === 0;
-    // In the air the engine revs free.
-    const revs = air ? Math.min(1, rpm + throttle * 0.3) : rpm;
-    const f = 38 + revs * 120 + (car.nitroActive ? 18 : 0);
-    this.a.frequency.setTargetAtTime(f, t, 0.03);
-    this.b.frequency.setTargetAtTime(f, t, 0.03);
-    this.tone.frequency.setTargetAtTime(400 + revs * 1600 + throttle * 600, t, 0.05);
-    this.engine.gain.setTargetAtTime(0.09 + throttle * 0.11 + revs * 0.05, t, 0.05);
+    const speed = Math.abs(car.speed);
     let slide = 0;
-    for (const w of car.wheels) if (w.grounded) slide = Math.max(slide, w.slide);
-    this.screech.gain.setTargetAtTime(Math.abs(car.speed) > 4 ? slide * 0.22 : 0, t, 0.04);
-    this.hiss.gain.setTargetAtTime(car.nitroActive ? 0.12 : 0, t, 0.06);
+    let driven = 0;
+    let loose = 0;
+    car.wheels.forEach((w, k) => {
+      if (!w.grounded) return;
+      if (w.surface === 'verge') loose += 0.25;
+      else slide = Math.max(slide, w.slide);
+      if (!car.params.wheels[k]!.front) driven = Math.max(driven, w.slide);
+    });
+    const { shift, pop } = stepRevs(this.revs, { speed: car.speed, throttle, air, slide: driven, nitro: car.nitroActive }, dt);
+    const { rpm, load } = this.revs;
+
+    const cycle = CYCLE.idle + rpm * CYCLE.range;
+    this.engine.forEach((o, i) => o.frequency.setTargetAtTime(i === 2 ? cycle * 4 : cycle, t, 0.02));
+    this.drive.gain.setTargetAtTime(0.45 + load * 1.1 + rpm * 0.3, t, 0.03);
+    this.tone.frequency.setTargetAtTime(320 + rpm * 1500 + load * (700 + rpm * 1700), t, 0.04);
+    this.out.gain.setTargetAtTime(0.09 + load * 0.1 + rpm * 0.05, t, 0.04);
+    if (shift) this.clunk(shift > 0 ? 0.16 : 0.1);
+    if (pop) this.crackle(0.35 + rpm * 0.4);
+
+    // Letting go, a tyre chirps; then it squeals, higher the faster it's dragged.
+    const skid = speed > 4 ? Math.max(0, slide - 0.12) / 0.88 : 0;
+    if (skid > 0.35 && !this.sliding) this.chirp(Math.min(1, skid * (0.5 + speed / 40)));
+    this.sliding = skid > (this.sliding ? 0.15 : 0.35);
+    const pitch = 1 + skid * 0.22 + Math.min(speed, 45) * 0.006 + Math.sin(t * 31) * 0.02;
+    const set = (name: keyof typeof this.noises, gain: number, hz = 0, slow = 0.05) => {
+      const n = this.noises[name];
+      if (!n) return;
+      n.gain.gain.setTargetAtTime(gain, t, slow);
+      if (hz) n.filter.frequency.setTargetAtTime(hz, t, slow);
+    };
+    set('squeal', skid * 0.75, 1080 * pitch);
+    set('squeal2', skid * skid * 0.5, 1730 * pitch);
+    set('gravel', loose * Math.min(1, speed / 18) * (0.4 + slide * 0.25), 260 + speed * 11);
+    set('intake', load * rpm * 0.09, 500 + rpm * 1500);
+    set('wind', Math.min(1, speed / 60) ** 2 * 0.2, 300 + speed * 16, 0.2);
+    set('hiss', car.nitroActive ? 0.12 : 0);
     // Landing after a jump.
     if (air) this.airTime += dt;
     else {
@@ -97,6 +162,41 @@ export class CarSounds {
       this.airTime = 0;
     }
     this.lastGrounded = car.grounded;
+  }
+
+  /** A short burst of filtered noise after `delay` seconds */
+  private burst(type: BiquadFilterType, from: number, to: number, q: number, volume: number, length: number, delay = 0): void {
+    const buffer = noiseBuffer();
+    if (!buffer) return;
+    const t = this.c.currentTime + delay;
+    const src = this.c.createBufferSource();
+    src.buffer = buffer;
+    const f = this.c.createBiquadFilter();
+    f.type = type;
+    f.Q.value = q;
+    f.frequency.setValueAtTime(from, t);
+    f.frequency.exponentialRampToValueAtTime(to, t + length);
+    const g = this.c.createGain();
+    g.gain.setValueAtTime(volume, t);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + length);
+    src.connect(f).connect(g).connect(this.bus);
+    src.start(t, Math.random() * 0.6, length + 0.02);
+  }
+
+  /** The gearbox */
+  private clunk(volume: number): void {
+    this.burst('lowpass', 900, 160, 1, volume, 0.09);
+  }
+
+  /** Rubber letting go */
+  private chirp(volume: number): void {
+    this.burst('bandpass', 2300, 1300, 9, volume * 0.9, 0.16);
+  }
+
+  /** Two to four pops of the exhaust, dying away */
+  private crackle(volume: number): void {
+    const n = 2 + Math.floor(Math.random() * 3);
+    for (let k = 0; k < n; k++) this.burst('lowpass', 1500, 240, 1.5, volume * 0.72 ** k, 0.06, 0.03 + k * (0.05 + Math.random() * 0.04));
   }
 
   dispose(): void {

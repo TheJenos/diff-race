@@ -162,7 +162,7 @@ What each script does:
 - **`build:cars`** takes eight of the kit's cars.
   - Their colours are baked from the kit's palette texture, and each car's main colour becomes the racer's paint.
   - The game scales each body to the physics car's length and width, lowering the tall cartoon roofs by up to a fifth. The kit wheels stay in their arches and ride the physics suspension.
-  - The armour plates, ram, wing and turret stay procedural, and the guns fire from where the turret sits. The physics car and its hitbox don't change.
+  - The wing, turret and hardware (below) stay procedural, and the guns fire from where the turret sits. The physics car and its hitbox don't change.
 - **`build:props`** follows `scripts/props.config.mjs`, which maps scenery kinds to models, sizes and copies (a container stack, a row of grandstand sections). `npm run build:props -- --list` shows every model in the packs.
 - **Both** quantise the meshes (KHR_mesh_quantization), which halves the download.
 
@@ -208,7 +208,19 @@ On Medium and High, a race's materials are patched with extra shader code (`src/
 
 Each theme sets its own amounts in `src/game/track/themes.ts`: `puddles`, `pools`, `water`, `mist` and `rim`.
 
-Cost per frame on an M4 at 2160 × 1350: High went from 4.9 to 7.7 ms, Medium from 2.9 to 3.6 ms. The mirror adds about a hundred draw calls once the field spreads out, and more on the grid.
+## Armed cars, dusk and dust
+
+Also on Medium and High. Everything here is for looks: hitboxes, grip, the guns' height and the track's hash don't change.
+- **Hardware** (`src/game/car/armament.ts`): twin gatling guns that spin up and flash, ammunition belts, exhaust stacks, bumpers with a tow chain, sill armour, and a racing number made from the car's paint. A missile pod rises from the deck while you have missiles. It's fitted to whichever body the car has, and it's one draw call plus the moving parts.
+- **Wear:** the shader (`FX_WEAR` in `glsl.ts`) scratches and chips paint and steel, most on edges, with rust round the chips. Clear coat goes where the paint has gone.
+- **Dusk in the quarry:** a low sun behind everything, storm cloud lit from below, canyon walls (`canyon.ts`), telegraph poles, wires and derricks (`trackside.ts`), and fireballs falling far off (`meteors.ts`). The new sky and light show on Low too.
+- **Signs:** chevron boards round the outside of every bend and a lamp-topped barricade before it, on every theme.
+- **Dust and smoke** (`src/game/world/particles.ts`): rear wheels trail dust in the theme's colour. It's lit by the sun, glows when the sun is behind it, and fades out at the ground.
+- **Flashes:** on High, guns and explosions light up what's round them.
+
+Each theme also sets `dust`, `dustiness`, `storm` and `canyon`.
+
+Cost per frame on an M4 at 2160 × 1350: about 7.9 ms on High and 4.2 ms on Medium once racing, and 9.4 and 4.0 ms on a full grid. This section's share of that is about 0.7 ms racing on either, and 1.3 ms on High's grid. The mirror adds about a hundred draw calls once the field spreads out, and more on the grid.
 
 ## Checks
 
@@ -263,5 +275,6 @@ npm run test:e2e      # Playwright, against the emulator (needs Java)
   - Past 40–80 m (by quality), a car drops its small parts and its four moving wheels for one fixed wheel mesh.
   - Track chunks cover 128 samples; all kerbs are one mesh.
   - Once the field spreads out, a race is about 125 draw calls on low quality and 165 on high, plus the mirror's on high. The grid costs more, because every car is close.
+- **The car's sound** (`src/game/sfx.ts`, `src/game/car/revs.ts`) is synthesised too: a V8 whose revs drop at each gear change and run up when the wheels spin, exhaust pops, and tyres that chirp, then squeal higher the harder they slide.
 - **The music** (`src/game/music.ts`) is synthesised on the spot: a 132 BPM industrial loop that builds from the grid to the final lap.
 - **Pure code stays pure.** The track, race rules, car maths, bot brains and codecs import no three.js, React or Firebase, so they run in Node. `npm run check:arch` enforces this.

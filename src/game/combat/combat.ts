@@ -354,6 +354,9 @@ export class Combat {
     this.group.add(mesh);
     this.booms.push({ mesh, age: 0, size });
     this.effects.sparks(x, y, z, 18);
+    this.effects.flash(x, y + 1.5, z, 900);
+    // A ball of fire inside the smoke it leaves.
+    for (let k = 0; k < 8; k++) this.effects.emit(x, y + 0.4, z, (Math.random() - 0.5) * 9, 2 + Math.random() * 5, (Math.random() - 0.5) * 9, 1, 0.45 + Math.random() * 0.3, 0.12, 1.2, 0.5, 0.9, 3.5);
     for (let k = 0; k < 10; k++) this.effects.emit(x, y + 0.5, z, (Math.random() - 0.5) * 6, 2 + Math.random() * 3, (Math.random() - 0.5) * 6, 0.25, 0.22, 0.2, 2.2, 2.2, 0.6, 2.6);
     this.events.explosion(x, y, z, size);
   }
